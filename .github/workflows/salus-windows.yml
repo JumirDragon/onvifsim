@@ -1,7 +1,7 @@
 name: SALUS Windows x64
 on:
   push:
-    branches: [salus-enhanced]
+    branches: [salus-enhanced, salus-stage8-write]
   workflow_dispatch:
 permissions:
   contents: read
