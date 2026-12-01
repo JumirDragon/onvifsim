@@ -1,0 +1,63 @@
+name: SALUS Windows x64
+on:
+  push:
+    branches: [salus-enhanced]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: salus-windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  QT_VERSION: '6.8.*'
+  QT_QPA_PLATFORM: offscreen
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure, compile and test (MSVC x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64"
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'Ninja not found' }
+          cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build --preset release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          ctest --test-dir build/release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+          & packaging/windows/make-portable.ps1 -BuildDir build/release -OutputDir dist
+          $zip = @(Get-ChildItem dist -Filter '*-windows-x64.zip' -File)
+          if ($zip.Count -ne 1) { throw 'Expected exactly one portable ZIP' }
+          Move-Item $zip[0].FullName dist/onvifsim-salus-windows-x64.zip
+          $hash = Get-FileHash dist/onvifsim-salus-windows-x64.zip -Algorithm SHA256
+          "$($hash.Hash.ToLowerInvariant())  onvifsim-salus-windows-x64.zip" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          git rev-parse HEAD | Set-Content dist/SOURCE_COMMIT.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onvifsim-salus-windows-x64
+          path: |
+            dist/onvifsim-salus-windows-x64.zip
+            dist/SHA256SUMS.txt
+            dist/SOURCE_COMMIT.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: salus-build-logs
+          path: |
+            build/release/CMakeCache.txt
+            build/release/Testing/**
+          if-no-files-found: ignore
