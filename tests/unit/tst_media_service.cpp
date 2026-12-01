@@ -142,6 +142,9 @@ private slots:
     void createAndDeleteProfile();
     void resolutionMismatch();
 
+    void media1EncoderOptionsConsistent();
+    void media2EncoderOptions();
+    void media2EncoderOptionsRejectInvalidScope();
     void media2Profiles();
     void media2StreamUri();
     void media2SnapshotUriNotSupported();
@@ -679,6 +682,107 @@ void TstMediaService::media2SnapshotUriNotSupported()
                            "</tr2:GetSnapshotUri>");
     QVERIFY(r.faulted);
     QCOMPARE(r.subcode, QString::fromLatin1(ter::ActionNotSupported));
+}
+
+void TstMediaService::media1EncoderOptionsConsistent()
+{
+    const Reply r = invoke(m_media, m_camera, "GetVideoEncoderConfigurationOptions",
+                           "<trt:GetVideoEncoderConfigurationOptions/>");
+    QVERIFY(!r.faulted);
+    const XmlNode *opts = r.response.child(QStringLiteral("Options"));
+    QVERIFY(opts);
+    const XmlNode *base = opts->child(QStringLiteral("H264"));
+    const XmlNode *extended = opts->path(QStringLiteral("Extension/H264"));
+    QVERIFY(base);
+    QVERIFY(extended);
+    const auto br = base->childrenNamed(QStringLiteral("ResolutionsAvailable"));
+    const auto er = extended->childrenNamed(QStringLiteral("ResolutionsAvailable"));
+    QCOMPARE(br.size(), 3);
+    QCOMPARE(er.size(), br.size());
+    for (qsizetype i = 0; i < br.size(); ++i) {
+        QCOMPARE(br.at(i)->childText(QStringLiteral("Width")),
+                 er.at(i)->childText(QStringLiteral("Width")));
+        QCOMPARE(br.at(i)->childText(QStringLiteral("Height")),
+                 er.at(i)->childText(QStringLiteral("Height")));
+    }
+    const auto bp = base->childrenNamed(QStringLiteral("H264ProfilesSupported"));
+    const auto ep = extended->childrenNamed(QStringLiteral("H264ProfilesSupported"));
+    QCOMPARE(bp.size(), 3);
+    QCOMPARE(ep.size(), bp.size());
+    for (qsizetype i = 0; i < bp.size(); ++i)
+        QCOMPARE(bp.at(i)->text, ep.at(i)->text);
+    QVERIFY(!base->child(QStringLiteral("BitrateRange")));
+    QVERIFY(extended->child(QStringLiteral("BitrateRange")));
+}
+
+void TstMediaService::media2EncoderOptions()
+{
+    const auto before = m_camera->model().profiles;
+    for (int i = 1; i <= 3; ++i) {
+        const QByteArray request = QByteArray("<tr2:GetVideoEncoderConfigurationOptions>")
+            + "<tr2:ConfigurationToken>VideoEncoder_" + QByteArray::number(i)
+            + "</tr2:ConfigurationToken><tr2:ProfileToken>Profile_" + QByteArray::number(i)
+            + "</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>";
+        const Reply r = invoke(m_media2, m_camera, "GetVideoEncoderConfigurationOptions", request);
+        QVERIFY2(!r.faulted, qPrintable(r.subcode));
+        QCOMPARE(r.response.name, QStringLiteral("GetVideoEncoderConfigurationOptionsResponse"));
+        const auto opts = r.response.childrenNamed(QStringLiteral("Options"));
+        QCOMPARE(opts.size(), 1);
+        const XmlNode *o = opts.first();
+        QCOMPARE(o->childText(QStringLiteral("Encoding")), QStringLiteral("H264"));
+        QCOMPARE(o->attribute(QStringLiteral("GovLengthRange")), QStringLiteral("1 100"));
+        QCOMPARE(o->attribute(QStringLiteral("FrameRatesSupported")), QStringLiteral("30 25 20 15 10 5 1"));
+        QCOMPARE(o->attribute(QStringLiteral("ProfilesSupported")), QStringLiteral("Baseline Main High"));
+        QCOMPARE(o->attribute(QStringLiteral("ConstantBitRateSupported")), QStringLiteral("false"));
+        const XmlNode *quality = o->child(QStringLiteral("QualityRange"));
+        const XmlNode *bitrate = o->child(QStringLiteral("BitrateRange"));
+        QVERIFY(quality);
+        QVERIFY(bitrate);
+        QCOMPARE(quality->childDouble(QStringLiteral("Min")), 1.0);
+        QCOMPARE(quality->childDouble(QStringLiteral("Max")), 10.0);
+        QCOMPARE(bitrate->childInt(QStringLiteral("Min")), 64);
+        QCOMPARE(bitrate->childInt(QStringLiteral("Max")), 8192);
+        const auto resolutions = o->childrenNamed(QStringLiteral("ResolutionsAvailable"));
+        QCOMPARE(resolutions.size(), 3);
+        const auto &c = before.at(i - 1).videoEncoder;
+        bool found = false;
+        for (const XmlNode *res : resolutions) {
+            if (res->childInt(QStringLiteral("Width")) == c.width
+                && res->childInt(QStringLiteral("Height")) == c.height)
+                found = true;
+        }
+        QVERIFY(found);
+        const auto &after = m_camera->model().profiles.at(i - 1).videoEncoder;
+        QCOMPARE(after.width, c.width);
+        QCOMPARE(after.height, c.height);
+        QCOMPARE(after.bitrateKbps, c.bitrateKbps);
+        QCOMPARE(after.frameRate, c.frameRate);
+    }
+    const QByteArray requests[] = {
+        "<tr2:GetVideoEncoderConfigurationOptions/>",
+        "<tr2:GetVideoEncoderConfigurationOptions><tr2:ConfigurationToken>VideoEncoder_1</tr2:ConfigurationToken></tr2:GetVideoEncoderConfigurationOptions>",
+        "<tr2:GetVideoEncoderConfigurationOptions><tr2:ProfileToken>Profile_1</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>"
+    };
+    for (const auto &request : requests) {
+        const Reply r = invoke(m_media2, m_camera, "GetVideoEncoderConfigurationOptions", request);
+        QVERIFY(!r.faulted);
+        QVERIFY(r.response.child(QStringLiteral("Options")));
+    }
+}
+
+void TstMediaService::media2EncoderOptionsRejectInvalidScope()
+{
+    const Reply unknownConfig = invoke(m_media2, m_camera, "GetVideoEncoderConfigurationOptions",
+        "<tr2:GetVideoEncoderConfigurationOptions><tr2:ConfigurationToken>Missing</tr2:ConfigurationToken></tr2:GetVideoEncoderConfigurationOptions>");
+    QVERIFY(unknownConfig.faulted);
+    QCOMPARE(unknownConfig.subcode, QString::fromLatin1(ter::NoConfig));
+    const Reply unknownProfile = invoke(m_media2, m_camera, "GetVideoEncoderConfigurationOptions",
+        "<tr2:GetVideoEncoderConfigurationOptions><tr2:ProfileToken>Missing</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>");
+    QVERIFY(unknownProfile.faulted);
+    QCOMPARE(unknownProfile.subcode, QString::fromLatin1(ter::NoProfile));
+    const Reply mismatch = invoke(m_media2, m_camera, "GetVideoEncoderConfigurationOptions",
+        "<tr2:GetVideoEncoderConfigurationOptions><tr2:ConfigurationToken>VideoEncoder_1</tr2:ConfigurationToken><tr2:ProfileToken>Profile_2</tr2:ProfileToken></tr2:GetVideoEncoderConfigurationOptions>");
+    QVERIFY(mismatch.faulted);
 }
 
 QTEST_GUILESS_MAIN(TstMediaService)
