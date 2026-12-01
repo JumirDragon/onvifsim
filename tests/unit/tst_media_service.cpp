@@ -145,6 +145,8 @@ private slots:
     void media1EncoderOptionsConsistent();
     void media2EncoderOptions();
     void media2EncoderOptionsRejectInvalidScope();
+    void media2SetEncoderReadback();
+    void media2SetEncoderRejectsInvalidTuple();
     void media2Profiles();
     void media2StreamUri();
     void media2SnapshotUriNotSupported();
@@ -632,6 +634,69 @@ void TstMediaService::resolutionMismatch()
 }
 
 // -------------------------------------------------------------------- Media2
+
+void TstMediaService::media2SetEncoderReadback()
+{
+    const QByteArray request =
+        "<tr2:SetVideoEncoderConfiguration>"
+        "<tr2:Configuration token=\"VideoEncoder_1\" GovLength=\"15\" Profile=\"Baseline\">"
+        "<tt:Name>VideoEncoder_1</tt:Name><tt:UseCount>1</tt:UseCount>"
+        "<tt:Encoding>H264</tt:Encoding>"
+        "<tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution>"
+        "<tt:RateControl ConstantBitRate=\"false\"><tt:FrameRateLimit>20</tt:FrameRateLimit>"
+        "<tt:BitrateLimit>2048</tt:BitrateLimit></tt:RateControl>"
+        "<tt:Quality>6</tt:Quality></tr2:Configuration></tr2:SetVideoEncoderConfiguration>";
+    const Reply applied = invoke(m_media2, m_camera, "SetVideoEncoderConfiguration", request);
+    QVERIFY2(!applied.faulted, qPrintable(applied.subcode));
+    QCOMPARE(applied.response.name, QStringLiteral("SetVideoEncoderConfigurationResponse"));
+    const auto &p = m_camera->model().profiles.at(0);
+    QCOMPARE(p.videoEncoder.width, 1280);
+    QCOMPARE(p.videoEncoder.height, 720);
+    QCOMPARE(p.videoEncoder.frameRate, 20.0);
+    QCOMPARE(p.videoEncoder.bitrateKbps, 2048);
+    QCOMPARE(p.videoEncoder.quality, 6);
+    QCOMPARE(p.mediaAsset, QStringLiteral("720p"));
+
+    const Reply m2 = invoke(m_media2, m_camera, "GetVideoEncoderConfigurations",
+        "<tr2:GetVideoEncoderConfigurations><tr2:ConfigurationToken>VideoEncoder_1"
+        "</tr2:ConfigurationToken></tr2:GetVideoEncoderConfigurations>");
+    QVERIFY(!m2.faulted);
+    const XmlNode *c2 = m2.response.child(QStringLiteral("Configurations"));
+    QVERIFY(c2);
+    const XmlNode *r2 = c2->child(QStringLiteral("Resolution"));
+    QVERIFY(r2);
+    QCOMPARE(r2->childInt(QStringLiteral("Width")), 1280);
+
+    const Reply m1 = invoke(m_media, m_camera, "GetVideoEncoderConfiguration",
+        "<trt:GetVideoEncoderConfiguration><trt:ConfigurationToken>VideoEncoder_1"
+        "</trt:ConfigurationToken></trt:GetVideoEncoderConfiguration>");
+    QVERIFY(!m1.faulted);
+    const XmlNode *c1 = m1.response.child(QStringLiteral("Configuration"));
+    QVERIFY(c1);
+    const XmlNode *r1 = c1->child(QStringLiteral("RateControl"));
+    QVERIFY(r1);
+    QCOMPARE(r1->childInt(QStringLiteral("BitrateLimit")), 2048);
+}
+
+void TstMediaService::media2SetEncoderRejectsInvalidTuple()
+{
+    const auto before = m_camera->model().profiles.at(0).videoEncoder;
+    const QByteArray request =
+        "<tr2:SetVideoEncoderConfiguration>"
+        "<tr2:Configuration token=\"VideoEncoder_1\" GovLength=\"15\" Profile=\"Baseline\">"
+        "<tt:Encoding>H264</tt:Encoding>"
+        "<tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution>"
+        "<tt:RateControl><tt:FrameRateLimit>24</tt:FrameRateLimit>"
+        "<tt:BitrateLimit>2048</tt:BitrateLimit></tt:RateControl>"
+        "<tt:Quality>6</tt:Quality></tr2:Configuration></tr2:SetVideoEncoderConfiguration>";
+    QVERIFY(invoke(m_media2, m_camera, "SetVideoEncoderConfiguration", request).faulted);
+    const auto &after = m_camera->model().profiles.at(0).videoEncoder;
+    QCOMPARE(after.width, before.width);
+    QCOMPARE(after.height, before.height);
+    QCOMPARE(after.bitrateKbps, before.bitrateKbps);
+    QCOMPARE(after.frameRate, before.frameRate);
+    QCOMPARE(after.quality, before.quality);
+}
 
 void TstMediaService::media2Profiles()
 {
