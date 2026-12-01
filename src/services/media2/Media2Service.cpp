@@ -6,6 +6,7 @@
 
 #include <QtCore/QList>
 #include <QtCore/QStringList>
+#include <cmath>
 
 namespace onvifsim {
 namespace {
@@ -383,6 +384,81 @@ Media2Service::Media2Service()
         w.resolution(tt("ResolutionsAvailable"), 1280, 720);
         w.resolution(tt("ResolutionsAvailable"), 640, 360);
         w.intRange(tt("BitrateRange"), 64, 8192);
+    });
+
+    // SALUS Stage 8: update stock H264 model metadata, not a real encoder.
+    // Validate the entire request before mutating any shared configuration.
+    op("SetVideoEncoderConfiguration", AuthLevel::Operator, [](SoapContext &ctx) {
+        CameraModel *m = modelOf(ctx);
+        if (!m) return;
+        const XmlNode *cfg = ctx.argNode(QStringLiteral("Configuration"));
+        if (!cfg) {
+            ctx.fault(soap::invalidArg(QStringLiteral("Configuration")));
+            return;
+        }
+        const QString token = cfg->attribute(QStringLiteral("token"));
+        const XmlNode *res = cfg->child(QStringLiteral("Resolution"));
+        const XmlNode *rc = cfg->child(QStringLiteral("RateControl"));
+        bool widthOk = false, heightOk = false, fpsOk = false, bitrateOk = false;
+        bool qualityOk = false, govOk = false;
+        const int width = res ? res->childText(QStringLiteral("Width")).toInt(&widthOk) : 0;
+        const int height = res ? res->childText(QStringLiteral("Height")).toInt(&heightOk) : 0;
+        const double fps = rc ? rc->childText(QStringLiteral("FrameRateLimit")).toDouble(&fpsOk) : 0;
+        const int bitrate = rc ? rc->childText(QStringLiteral("BitrateLimit")).toInt(&bitrateOk) : 0;
+        const double quality = cfg->childText(QStringLiteral("Quality")).toDouble(&qualityOk);
+        const int gov = cfg->attribute(QStringLiteral("GovLength")).toInt(&govOk);
+        const QString profile = cfg->attribute(QStringLiteral("Profile"));
+        const bool resolutionOk = (width == 1920 && height == 1080)
+            || (width == 1280 && height == 720) || (width == 640 && height == 360);
+        const QList<double> rates{30, 25, 20, 15, 10, 5, 1};
+        const QStringList profiles{QStringLiteral("Baseline"), QStringLiteral("Main"), QStringLiteral("High")};
+        if (token.isEmpty() || !widthOk || !heightOk || !fpsOk || !bitrateOk ||
+            !qualityOk || !govOk || !resolutionOk || !rates.contains(fps) ||
+            bitrate < 64 || bitrate > 8192 || !std::isfinite(quality) ||
+            quality < 1 || quality > 10 || std::floor(quality) != quality ||
+            gov < 1 || gov > 100 || !profiles.contains(profile) ||
+            cfg->childText(QStringLiteral("Encoding")) != QLatin1String("H264") ||
+            !rc || (rc->attribute(QStringLiteral("ConstantBitRate"), QStringLiteral("false")) != QLatin1String("false")
+                && rc->attribute(QStringLiteral("ConstantBitRate")) != QLatin1String("0")) ||
+            (rc->hasChild(QStringLiteral("AverageBitRate")) &&
+                rc->childText(QStringLiteral("AverageBitRate")) != QLatin1String("0"))) {
+            ctx.fault(soap::invalidArg(QStringLiteral("Configuration outside stock H264 options")));
+            return;
+        }
+        bool found = false;
+        for (const MediaProfile &p : m->profiles) {
+            if (p.videoEncoder.token != token) continue;
+            found = true;
+            if (p.videoEncoder.encoding != QLatin1String("H264")) {
+                ctx.fault(soap::invalidArg(QStringLiteral("Codec change not supported")));
+                return;
+            }
+        }
+        if (!found) {
+            ctx.fault(QString::fromLatin1(ter::NoConfig),
+                      QStringLiteral("Unknown video encoder configuration"));
+            return;
+        }
+        for (MediaProfile &p : m->profiles) {
+            if (p.videoEncoder.token != token) continue;
+            auto &c = p.videoEncoder;
+            c.name = cfg->childText(QStringLiteral("Name"), c.name);
+            c.width = width;
+            c.height = height;
+            c.frameRate = fps;
+            c.bitrateKbps = bitrate;
+            c.quality = static_cast<int>(quality);
+            c.govLength = gov;
+            c.h264Profile = profile;
+            if (p.mediaAsset == QLatin1String("1080p") ||
+                p.mediaAsset == QLatin1String("720p") ||
+                p.mediaAsset == QLatin1String("360p")) {
+                p.mediaAsset = height == 1080 ? QStringLiteral("1080p")
+                    : height == 720 ? QStringLiteral("720p") : QStringLiteral("360p");
+            }
+        }
+        ctx.camera->applyModelChanges();
+        ctx.out->emptyElement(tr2("SetVideoEncoderConfigurationResponse"));
     });
 
     op("GetAnalyticsConfigurations", AuthLevel::User, [](SoapContext &ctx) {
