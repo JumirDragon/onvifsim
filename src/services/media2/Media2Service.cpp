@@ -332,6 +332,59 @@ Media2Service::Media2Service()
         }
     });
 
+    // SALUS read-only H264 options for the stock simulated profiles.
+    // Do not advertise arbitrary vendor/custom codec capabilities.
+    op("GetVideoEncoderConfigurationOptions", AuthLevel::User, [](SoapContext &ctx) {
+        CameraModel *m = modelOf(ctx);
+        if (!m)
+            return;
+        const int profile = profileIndexArg(ctx, *m, false);
+        if (profile == -2)
+            return;
+        const QString token = ctx.arg(QStringLiteral("ConfigurationToken"));
+        bool configExists = token.isEmpty();
+        bool hasH264 = false;
+        for (int i = 0; i < m->profiles.size(); ++i) {
+            const auto &c = m->profiles.at(i).videoEncoder;
+            if (!token.isEmpty() && c.token == token)
+                configExists = true;
+            if (profile >= 0 && i != profile)
+                continue;
+            if (!token.isEmpty() && c.token != token)
+                continue;
+            if (c.encoding == QLatin1String("H264"))
+                hasH264 = true;
+        }
+        if (!configExists) {
+            ctx.fault(QString::fromLatin1(ter::NoConfig),
+                      QStringLiteral("Unknown video encoder configuration"));
+            return;
+        }
+        if (profile >= 0 && !token.isEmpty()
+            && m->profiles.at(profile).videoEncoder.token != token) {
+            ctx.fault(soap::invalidArg(QStringLiteral("ConfigurationToken/ProfileToken")));
+            return;
+        }
+        if (!hasH264) {
+            ctx.faultNotSupported();
+            return;
+        }
+
+        XmlWriter &w = *ctx.out;
+        XmlWriter::Scope resp(w, tr2("GetVideoEncoderConfigurationOptionsResponse"));
+        XmlWriter::Scope opts(w, tr2("Options"));
+        w.attr(QStringLiteral("GovLengthRange"), QStringLiteral("1 100"));
+        w.attr(QStringLiteral("FrameRatesSupported"), QStringLiteral("30 25 20 15 10 5 1"));
+        w.attr(QStringLiteral("ProfilesSupported"), QStringLiteral("Baseline Main High"));
+        w.attr(QStringLiteral("ConstantBitRateSupported"), QStringLiteral("false"));
+        w.element(tt("Encoding"), QStringLiteral("H264"));
+        w.floatRange(tt("QualityRange"), 1.0, 10.0);
+        w.resolution(tt("ResolutionsAvailable"), 1920, 1080);
+        w.resolution(tt("ResolutionsAvailable"), 1280, 720);
+        w.resolution(tt("ResolutionsAvailable"), 640, 360);
+        w.intRange(tt("BitrateRange"), 64, 8192);
+    });
+
     op("GetAnalyticsConfigurations", AuthLevel::User, [](SoapContext &ctx) {
         XmlWriter::Scope resp(*ctx.out, tr2("GetAnalyticsConfigurationsResponse"));
         writeAnalytics(*ctx.out, tr2("Configurations"));
