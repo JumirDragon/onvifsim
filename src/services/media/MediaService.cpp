@@ -749,29 +749,26 @@ void MediaService::registerVideoEncoderOps()
         XmlWriter::Scope resp(w, trt("GetVideoEncoderConfigurationOptionsResponse"));
         XmlWriter::Scope opts(w, trt("Options"));
         w.intRange(tt("QualityRange"), 1, 10);
-        // 三个量程和 Baseline 在下面两个块里是一样的，抽出来写一次 ——
-        // 分开写的结果必然是改了一处漏一处，而客户端只会拿到两个自相矛盾的量程。
-        auto commonRanges = [&w] {
+        // Keep inherited H264Options fields identical in both blocks.
+        auto commonOptions = [&w] {
+            w.resolution(tt("ResolutionsAvailable"), 1920, 1080);
+            w.resolution(tt("ResolutionsAvailable"), 1280, 720);
+            w.resolution(tt("ResolutionsAvailable"), 640, 360);
             w.intRange(tt("GovLengthRange"), 1, 100);
             w.intRange(tt("FrameRateRange"), 1, 30);
             w.intRange(tt("EncodingIntervalRange"), 1, 10);
             w.element(tt("H264ProfilesSupported"), QStringLiteral("Baseline"));
+            w.element(tt("H264ProfilesSupported"), QStringLiteral("Main"));
+            w.element(tt("H264ProfilesSupported"), QStringLiteral("High"));
         };
         {
             XmlWriter::Scope h(w, tt("H264"));
-            w.resolution(tt("ResolutionsAvailable"), 1920, 1080);
-            w.resolution(tt("ResolutionsAvailable"), 1280, 720);
-            w.resolution(tt("ResolutionsAvailable"), 640, 360);
-            commonRanges();
-            w.element(tt("H264ProfilesSupported"), QStringLiteral("Main"));
-            w.element(tt("H264ProfilesSupported"), QStringLiteral("High"));
+            commonOptions();
         }
         {
-            // 码率范围在 ver10 里只能挂在 Extension 下。
             XmlWriter::Scope ext(w, tt("Extension"));
             XmlWriter::Scope h(w, tt("H264"));
-            w.resolution(tt("ResolutionsAvailable"), 1920, 1080);
-            commonRanges();
+            commonOptions();
             w.intRange(tt("BitrateRange"), 64, 8192);
         }
     });
